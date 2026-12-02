@@ -59,7 +59,7 @@ writing HCL** and offer the user the real options (full mapping: `references/dis
 | Dependency | MCP call | Value to use |
 |---|---|---|
 | cloud / VCS connector | `search_orchestrator_resources(resourceTypes=["INTEGRATION.CLOUD"])` / `["INTEGRATION.VCS"]` | `ResourceId` (`/integrations/<id>`) → `integration_id` / `auth`; `ResourceType` minus `INTEGRATION.` → `kind` / `source_config_dest_kind`. Never the `ResourceName` |
-| secret | `search_orchestrator_resources(resourceTypes=["SECRET"])` | `/secrets/<name>` → `"$${secret::<name>}"`; missing ones must be created first (`sg-manage-secrets` skill) |
+| secret | `search_orchestrator_resources(resourceTypes=["SECRET"])` | `/secrets/<name>` → `"$${secret::<name>}"`; missing ones must be created first (`sg-manage-secrets` skill, or the dashboard) |
 | private runner group | `search_orchestrator_resources(resourceTypes=["RUNNER"])` | last segment of `/runnergroups/<id>` → `runner_constraints.names` |
 | workflow group | `search_orchestrator_resources(resourceTypes=["WORKFLOW_GROUP"])` | `SubResourceId` minus `/wfgrps/` → `workflow_group_id` (`ResourceId` is only the leaf) |
 | other workflows, their outputs | `search_workflows`, `get_workflow_outputs` | `SubResourceId` `/wfgrps/<g>/wfs/<w>` → chaining, `${workflow::…}`, import id |

@@ -59,7 +59,7 @@ workflow-step-templates source.
 | `run_pre_init/pre_plan/post_plan_hooks_on_drift` | run those hooks during drift runs too (default false) |
 | `wf_step_template_revision_id` | `workflow_from_template` only — custom runtime image |
 
-Not settable: `tfvarsFilePath`, `terraformApplyOptions`. For a tfvars file in the repo use
+Not settable: `terraformApplyOptions`. For a tfvars file in the repo use
 `terraform_plan_options = "-var-file=env/prod.tfvars"` (only plan takes var files).
 `terraform_config` is replaced **whole** on every update, which the provider handles by always
 sending the full object.
@@ -88,10 +88,10 @@ sending the full object.
 - Hooks start in the image's app directory, **not** the repo. Start with
   `cd "$MOUNTED_IAC_SOURCE_CODE_DIR" && …` (repo checkout + `working_dir`, set on shared and
   private runners; `LOCAL_IAC_SOURCE_CODE_DIR` is unset before hooks run).
-- Extra tools in a hook: download them (linux/amd64 image, egress needed) to `/tmp`, e.g. a sketch —
-  pin a release you have checked:
-  `"cd \"$MOUNTED_IAC_SOURCE_CODE_DIR\" && curl -sSLo /tmp/tflint.zip https://github.com/terraform-linters/tflint/releases/download/<version>/tflint_linux_amd64.zip && python -m zipfile -e /tmp/tflint.zip /tmp && chmod +x /tmp/tflint && /tmp/tflint --init && /tmp/tflint"`.
-  For anything heavier, bake the tools into a custom step image (sources-and-templates §4).
+- Extra tools in a hook: the image is linux/amd64 and needs egress to fetch anything. Install a
+  release you have pinned and checked into `/tmp`, following the tool's own install instructions,
+  then run it from `$MOUNTED_IAC_SOURCE_CODE_DIR`. For anything heavier, bake the tools into a
+  custom step image (sources-and-templates §4).
 - `*_wf_steps_config`: full steps (§6 shape) in their own container, ≤5 per phase. Don't set
   both hooks and steps for the same phase (the dashboard treats them as exclusive).
   `pre_apply_wf_steps_config` also runs on plan-only runs. `pre_init` has hooks only.
