@@ -11,6 +11,11 @@ never be read back. Workflows use it by reference. Follow the steps IN
 ORDER. Never surface parameter names like `resourceName` or `secret.value`
 to the user; speak of "the secret's name" and "the value".
 
+Before asking for a name or a value, check that `create_secret`, `update_secret`
+and `delete_secret` are in your tool list. If the one you need is missing,
+say so and send the user to the dashboard's secrets page; never ask for a
+value you have no tool to store.
+
 ## Handling the value
 
 - Ask the user to paste the value once, then pass it to the tool
