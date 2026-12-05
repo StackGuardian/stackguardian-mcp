@@ -147,7 +147,7 @@ The tools that create, change, run or delete things act on your real StackGuardi
 
 `npx @stackguardian/mcp-wizard` (optionally `--org my-org --region eu`) writes the server URL without a credential for agents that implement MCP OAuth themselves (Claude Code, VS Code, Cursor, Codex, Gemini CLI, Windsurf). The first time the agent connects, it opens the StackGuardian consent page in your browser, where you approve the organization and roles.
 
-- Nothing is stored in `~/.config/add-sg-mcp`, so `status` shows no credential; the agent keeps its own sign-in.
+- Nothing is stored in `~/.config/add-sg-mcp`, so `status` shows no credential and says your agents sign in themselves; each agent keeps its own sign-in.
 - When access ends, the agent's own reconnect (in Claude Code, `/mcp` → _Reconnect_) signs you in again. There is nothing to reinstall.
 - Without a terminal, pass `--org` and `--region`.
 - If a grant was saved by an earlier run, it's left alone and stays valid. Run `npx @stackguardian/mcp-wizard logout` to revoke it once no agent uses it.
@@ -158,7 +158,7 @@ The tools that create, change, run or delete things act on your real StackGuardi
 
 - The token is bound to **one organization and the roles you approved**. It is not your full user key, so an agent can be given less than you have.
 - The header is fixed: when the grant expires the agent gets "unauthorized", and its reconnect can't renew it. Run the tool again for a new grant.
-- `npx @stackguardian/mcp-wizard status` shows `expires <date>`, `no expiry` or `expired`, and flags entries that still carry a grant header. An expired grant is never reused; the next `--auth grant` run asks for a new one.
+- `npx @stackguardian/mcp-wizard status` shows `expires <date>`, `no expiry` or `expired`, and flags entries that still carry a grant header, with the command that switches each one to OAuth sign-in (same scope, organization and entry name). An expired grant is never reused; the next `--auth grant` run asks for a new one.
 - `logout` revokes the saved grant and deletes the local copy. Revoke a grant any time from _Profile → Connected apps_ in the dashboard.
 - `npx @stackguardian/mcp-wizard login` requests a fresh grant, then asks which agents to install it to.
 

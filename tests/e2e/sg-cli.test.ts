@@ -214,7 +214,7 @@ test("status reports the masked credential and installed agents; remove and logo
   );
 
   const again = expectOk(runCli(["status"], project, home));
-  assert.match(again, /Not signed in/);
+  assert.match(again, /Not connected yet/);
 });
 
 test("remove --name drops one organization's entry and keeps the skills", () => {
@@ -883,6 +883,113 @@ test("status flags an expired grant and entries that still carry a grant header"
   assert.match(status, /fixed grant token/i);
   assert.match(status, /-a claude-code/);
   assert.ok(!status.includes("sgat_"), "the grant token must never be printed");
+  assert.match(status, /logout/);
+});
+
+function claudeEntry(url: string, headers?: Record<string, string>) {
+  return { type: "http", url, ...(headers ? { headers } : {}) };
+}
+
+test("status prints a fix command with the entry's scope, org, region and name", () => {
+  const home = createTempDir();
+  const project = createTempDir();
+  // A saved API key must not leak into the fix: the command says --auth oauth.
+  expectOk(
+    runCli([...TOKEN_ARGS, "-y", "-a", "kiro", "--skip-skills"], project, home),
+  );
+  mkdirSync(join(home, ".claude"), { recursive: true });
+  writeFileSync(
+    join(home, ".claude.json"),
+    JSON.stringify({
+      mcpServers: {
+        stackguardian: claudeEntry(URL, { Authorization: `Bearer ${GRANT}` }),
+      },
+    }),
+  );
+  writeFileSync(
+    join(project, ".mcp.json"),
+    JSON.stringify({
+      mcpServers: {
+        [NAME]: claudeEntry(URL, { Authorization: `Bearer ${GRANT}` }),
+      },
+    }),
+  );
+  mkdirSync(join(home, ".codex"), { recursive: true });
+  writeFileSync(
+    join(home, ".codex", "config.toml"),
+    `[mcp_servers.${NAME}]\nurl = "${URL}"\n\n[mcp_servers.${NAME}.http_headers]\nAuthorization = "Bearer ${GRANT}"\n`,
+  );
+  const status = expectOk(runCli(["status"], project, home));
+  assert.ok(!status.includes("sgat_"), "the grant token must never be printed");
+  const base = "--auth oauth";
+  const org = "--org demo-org --region eu";
+  // User-scope Claude Code keeps its legacy name, so the command must name it.
+  assert.ok(
+    status.includes(`${base} ${org} --name stackguardian -a claude-code`),
+    status,
+  );
+  assert.ok(status.includes(`${base} ${org} -a codex`), status);
+  assert.ok(
+    status.includes(`${base} --project ${org} -a claude-code`),
+    status,
+  );
+});
+
+test("status with no saved credential and headerless entries says the agents sign in themselves", () => {
+  const home = createTempDir();
+  const project = createTempDir();
+  mkdirSync(join(home, ".claude"), { recursive: true });
+  writeFileSync(
+    join(home, ".claude.json"),
+    JSON.stringify({ mcpServers: { [NAME]: claudeEntry(URL) } }),
+  );
+  const status = expectOk(runCli(["status"], project, home));
+  assert.match(status, /agents sign in to StackGuardian themselves/);
+  assert.ok(!status.includes("login"), "must not send OAuth users to login");
+});
+
+test("the default mode names an expired saved grant and how to delete it", () => {
+  const home = createTempDir();
+  const project = createTempDir();
+  writeGrant(home, "2020-01-01T00:00:00.000Z");
+  const output = expectOk(
+    runCli(
+      [...OAUTH_ARGS, "-y", "-a", "claude-code", "--skip-skills"],
+      project,
+      home,
+    ),
+  );
+  assert.match(output, /has expired/);
+  assert.match(output, /logout/);
+});
+
+test("project scope: the default mode writes a headerless .mcp.json", () => {
+  const home = createTempDir();
+  const project = createTempDir();
+  expectOk(
+    runCli(
+      [...OAUTH_ARGS, "--project", "-y", "-a", "claude-code", "--skip-skills"],
+      project,
+      home,
+    ),
+  );
+  const config = JSON.parse(
+    readFileSync(join(project, ".mcp.json"), "utf-8"),
+  ) as { mcpServers: Record<string, { url: string; headers?: unknown }> };
+  assert.strictEqual(config.mcpServers[NAME]?.url, URL);
+  assert.strictEqual(config.mcpServers[NAME]?.headers, undefined);
+});
+
+test("project scope with only agents that cannot sign in fails clearly, with --project in the commands", () => {
+  const home = createTempDir();
+  const project = createTempDir();
+  mkdirSync(join(project, ".kiro"), { recursive: true });
+  const result = runCli([...OAUTH_ARGS, "--project", "-y"], project, home);
+  const output = `${result.stdout}\n${result.stderr}`;
+  assert.notStrictEqual(result.status, 0);
+  assert.match(output, /None of the detected agents can sign in/);
+  assert.match(output, /--auth grant --project -a kiro/);
+  assert.ok(!output.includes("--all"), "must not suggest --all");
 });
 
 cleanup();

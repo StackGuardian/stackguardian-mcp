@@ -436,23 +436,35 @@ async function chooseAgents(
   if (options.agent && options.agent.length > 0) {
     const requested = deps.resolveAgentFlags(options.agent);
     const dropped = requested.filter((a) => !allowed.includes(a));
-    if (dropped.length > 0) warnSkipped(dropped, authMode, true);
+    const project = Boolean(options.project);
+    if (dropped.length > 0) warnSkipped(dropped, authMode, true, project);
     const kept = requested.filter((a) => allowed.includes(a));
     if (kept.length === 0) fail("No supported agents selected.");
     return kept;
   }
+  const project = Boolean(options.project);
   if (options.all) {
-    warnSkippedForOAuth(getAgentTypes(), allowed, authMode);
+    warnSkippedForOAuth(getAgentTypes(), allowed, authMode, project);
     return allowed;
   }
 
   const scope = scopeOf(options);
   const found =
     scope === "global" ? await detectGlobalAgents() : detectProjectAgents();
-  warnSkippedForOAuth(found, allowed, authMode);
+  warnSkippedForOAuth(found, allowed, authMode, project);
   const detected = found.filter((a) => allowed.includes(a));
 
   if (options.yes || !isInteractive()) {
+    if (
+      detected.length === 0 &&
+      authMode === "oauth" &&
+      found.some((a) => !isPresetExcluded(a))
+    ) {
+      fail(
+        "None of the detected agents can sign in to StackGuardian on their own.",
+        "Use one of the commands above to install with a stored credential.",
+      );
+    }
     if (detected.length === 0) {
       fail(
         "No coding agents detected on this machine.",
@@ -516,6 +528,7 @@ function warnSkipped(
   dropped: AgentType[],
   authMode: SgInstallTarget["authMode"],
   requested: boolean,
+  project: boolean,
 ): void {
   const excluded = dropped.filter(isPresetExcluded);
   const needCredential = dropped.filter((a) => !isPresetExcluded(a));
@@ -526,10 +539,11 @@ function warnSkipped(
   }
   if (authMode !== "oauth" || needCredential.length === 0) return;
   // A long list (e.g. --all) would bury the commands; name the agents once instead.
-  const flags =
+  const agentFlags =
     needCredential.length > 3
       ? "-a <agent>"
       : needCredential.map((a) => `-a ${a}`).join(" ");
+  const flags = project ? `--project ${agentFlags}` : agentFlags;
   p.log.warn(
     [
       `${requested ? "Skipping" : "Not installing to"} ${displayNames(needCredential)}: ${needCredential.length === 1 ? "it can't" : "they can't"} sign in to StackGuardian on ${needCredential.length === 1 ? "its" : "their"} own. Install with a stored credential instead:`,
@@ -543,12 +557,13 @@ function warnSkippedForOAuth(
   candidates: AgentType[],
   allowed: AgentType[],
   authMode: SgInstallTarget["authMode"],
+  project: boolean,
 ): void {
   if (authMode !== "oauth") return;
   const left = candidates.filter(
     (a) => !allowed.includes(a) && !isPresetExcluded(a),
   );
-  if (left.length > 0) warnSkipped(left, authMode, false);
+  if (left.length > 0) warnSkipped(left, authMode, false, project);
 }
 
 function reportSkills(
@@ -653,6 +668,10 @@ async function oauthTarget(
       `To store a credential instead: ${CLI_COMMAND} --token <api-key> --org <org> --region eu|us`,
     );
   }
+  // Region first, as in the grant flow and the docs.
+  const region = regionFlag ?? (await chooseRegion(options.qa));
+  const env = environmentForRegion(region);
+  if (!env) fail(`Unknown region "${region}".`);
   const orgInput =
     orgFlag ??
     (await p.text({
@@ -666,9 +685,6 @@ async function oauthTarget(
   }
   const org = orgInput as string;
   if (!isValidOrg(org)) fail(`Invalid organization name: ${org}`);
-  const region = regionFlag ?? (await chooseRegion(options.qa));
-  const env = environmentForRegion(region);
-  if (!env) fail(`Unknown region "${region}".`);
   if (options.apiBase && !isAllowedApiBase(options.apiBase)) {
     fail(
       `--api-base must be an https StackGuardian host, got ${options.apiBase}`,
@@ -690,7 +706,13 @@ async function oauthTarget(
  */
 function noteUnusedGrant(): void {
   const saved = readCredentials();
-  if (saved?.authType !== "grant" || isExpired(saved)) return;
+  if (saved?.authType !== "grant") return;
+  if (isExpired(saved)) {
+    p.log.info(
+      `The saved grant for ${chalk.cyan(saved.org)} has expired. Run ${chalk.cyan(`${CLI_COMMAND} logout`)} to delete it.`,
+    );
+    return;
+  }
   p.log.info(
     `The saved grant for ${chalk.cyan(saved.org)} is not used by this install. Once no agent needs it, run ${chalk.cyan(`${CLI_COMMAND} logout`)} to revoke it.`,
   );
@@ -858,9 +880,104 @@ export async function runLogout(
   );
 }
 
+/** An entry still carrying a grant header, with what is needed to print the command that replaces it. */
+interface StaleGrantEntry {
+  agent: AgentType;
+  scope: InstallScope;
+  serverName: string;
+  url: string;
+}
+
+const ORG_URL_PATTERN = /\/orgs\/([A-Za-z0-9_-]{1,128})\/mcp\/?$/;
+
+/** The connect command that rewrites this entry headerless: same scope, org, region and name. */
+function oauthFixFlags(entry: StaleGrantEntry): string {
+  const flags = ["--auth oauth"];
+  if (entry.scope === "local") flags.push("--project");
+  const org = ORG_URL_PATTERN.exec(entry.url)?.[1];
+  if (org) {
+    flags.push(`--org ${org}`);
+    const region = regionOf(entry.url.slice(0, entry.url.indexOf("/orgs/")));
+    if (region !== "custom") flags.push(`--region ${region}`);
+  }
+  if (!org || entry.serverName !== serverNameForOrg(org)) {
+    flags.push(`--name ${entry.serverName}`);
+  }
+  return flags.join(" ");
+}
+
+/** One command per distinct set of flags, each naming the agents it fixes. */
+function oauthFixCommands(entries: StaleGrantEntry[]): string[] {
+  const byFlags = new Map<string, Set<AgentType>>();
+  for (const entry of entries) {
+    const key = oauthFixFlags(entry);
+    byFlags.set(key, (byFlags.get(key) ?? new Set()).add(entry.agent));
+  }
+  return [...byFlags].map(
+    ([flags, list]) =>
+      `${CLI_COMMAND} ${flags} ${[...list].map((a) => `-a ${a}`).join(" ")}`,
+  );
+}
+
+function hasAuthorizationHeader(config: unknown, depth = 0): boolean {
+  if (!config || typeof config !== "object" || depth > 3) return false;
+  return Object.entries(config as Record<string, unknown>).some(
+    ([key, value]) =>
+      key.toLowerCase() === "authorization" ||
+      hasAuthorizationHeader(value, depth + 1),
+  );
+}
+
 export async function runStatus(deps: SgCommandDeps): Promise<void> {
   deps.showLogo();
   console.log();
+
+  const allAgents = getAgentTypes().filter(
+    (a) => !PRESET_EXCLUDED_AGENTS.includes(a),
+  );
+  const lines: string[] = [];
+  const staleGrants: StaleGrantEntry[] = [];
+  let oauthEntries = 0;
+  for (const scope of ["global", "local"] as InstallScope[]) {
+    const servers = await listInstalledServers({
+      global: scope === "global",
+      agents: allAgents,
+      cwd: process.cwd(),
+    });
+    const skills = skillsStatus(allAgents, scope, process.cwd());
+    for (const entry of servers) {
+      const matches = entry.servers.filter((s) =>
+        isStackGuardianServer(s.serverName, serverUrl(s.config)),
+      );
+      const skillCount = skills.get(entry.agentType)?.length ?? 0;
+      if (matches.length === 0 && skillCount === 0) continue;
+      const canOAuth = OAUTH_CAPABLE_AGENTS.includes(entry.agentType);
+      const where = `${entry.displayName} (${scope === "global" ? "user" : "project"})`;
+      const skillNote =
+        skillCount > 0 ? chalk.dim(` · ${skillCount} skills`) : "";
+      if (matches.length === 0) {
+        lines.push(`${chalk.yellow("–")} ${where}: no server${skillNote}`);
+        continue;
+      }
+      for (const match of matches) {
+        const url = serverUrl(match.config);
+        const staleGrant = canOAuth && hasGrantHeader(match.config);
+        if (staleGrant) {
+          staleGrants.push({
+            agent: entry.agentType,
+            scope,
+            serverName: match.serverName,
+            url,
+          });
+        }
+        if (canOAuth && !hasAuthorizationHeader(match.config)) oauthEntries++;
+        lines.push(
+          `${chalk.green("✓")} ${where}: ${match.serverName} → ${url}${skillNote}${staleGrant ? chalk.yellow(" · fixed grant token") : ""}`,
+        );
+      }
+    }
+  }
+
   const saved = readCredentials();
   if (saved) {
     const grant = saved.authType === "grant";
@@ -876,52 +993,28 @@ export async function runStatus(deps: SgCommandDeps): Promise<void> {
         ...(grant && isExpired(saved)
           ? [
               "",
-              `This grant has expired. Run ${CLI_COMMAND} to reconnect your agents with OAuth sign-in, or ${CLI_COMMAND} --auth grant for a new grant.`,
+              `This grant has expired. Run ${CLI_COMMAND} to reconnect your agents with OAuth sign-in, or ${CLI_COMMAND} --auth grant for a new grant. Then run ${CLI_COMMAND} logout to delete this file.`,
             ]
           : []),
       ].join("\n"),
       "Credentials",
     );
+  } else if (oauthEntries > 0) {
+    p.log.info(
+      "No credential is stored here: your agents sign in to StackGuardian themselves.",
+    );
   } else {
-    p.log.info(`Not signed in. Run ${CLI_COMMAND} login.`);
+    p.log.info(`Not connected yet. Run ${CLI_COMMAND} to connect your agents.`);
   }
 
-  const allAgents = getAgentTypes().filter(
-    (a) => !PRESET_EXCLUDED_AGENTS.includes(a),
-  );
-  const lines: string[] = [];
-  const staleGrantAgents: AgentType[] = [];
-  for (const scope of ["global", "local"] as InstallScope[]) {
-    const servers = await listInstalledServers({
-      global: scope === "global",
-      agents: allAgents,
-      cwd: process.cwd(),
-    });
-    const skills = skillsStatus(allAgents, scope, process.cwd());
-    for (const entry of servers) {
-      const match = entry.servers.find((s) =>
-        isStackGuardianServer(s.serverName, serverUrl(s.config)),
-      );
-      const skillCount = skills.get(entry.agentType)?.length ?? 0;
-      if (!match && skillCount === 0) continue;
-      const staleGrant =
-        match !== undefined &&
-        OAUTH_CAPABLE_AGENTS.includes(entry.agentType) &&
-        hasGrantHeader(match.config);
-      if (staleGrant) staleGrantAgents.push(entry.agentType);
-      lines.push(
-        `${match ? chalk.green("✓") : chalk.yellow("–")} ${entry.displayName} (${scope === "global" ? "user" : "project"}): ${match ? `${match.serverName} → ${serverUrl(match.config)}` : "no server"}${skillCount > 0 ? chalk.dim(` · ${skillCount} skills`) : ""}${staleGrant ? chalk.yellow(" · fixed grant token") : ""}`,
-      );
-    }
-  }
   if (lines.length > 0) {
     p.note(lines.join("\n"), "Installed");
-    if (staleGrantAgents.length > 0) {
-      const flags = [...new Set(staleGrantAgents)]
-        .map((a) => `-a ${a}`)
-        .join(" ");
+    if (staleGrants.length > 0) {
       p.log.warn(
-        `Entries marked "fixed grant token" stop working when the grant expires, and the agent's Reconnect can't renew them. Switch them to OAuth sign-in: ${CLI_COMMAND} ${flags}`,
+        [
+          `Entries marked "fixed grant token" stop working when the grant expires, and the agent's Reconnect can't renew them. Switch them to OAuth sign-in:`,
+          ...oauthFixCommands(staleGrants).map((c) => `  ${c}`),
+        ].join("\n"),
       );
     }
   } else {
