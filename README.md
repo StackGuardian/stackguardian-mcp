@@ -1,4 +1,4 @@
-# StackGuardian MCP - Deploy Terraform, OpenTofu and Ansible with your AI coding agent
+# Deploy Terraform, OpenTofu and Ansible from your AI coding agent, with guardrails
 
 [![npm](https://img.shields.io/npm/v/@stackguardian/mcp-wizard)](https://www.npmjs.com/package/@stackguardian/mcp-wizard)
 [![CI](https://github.com/StackGuardian/stackguardian-mcp/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/StackGuardian/stackguardian-mcp/actions/workflows/ci.yml)
@@ -8,7 +8,7 @@
 
 One-command MCP setup and ready-to-use agent skills for Claude Code, Cursor, Codex and [more](#supported-agents).
 
-Connect your coding agent to [StackGuardian](https://www.stackguardian.io), the platform that runs and governs your infrastructure deployments. Then ask in plain language to turn your existing infrastructure code into deployment workflows, review changes, require approvals, add policies and find out why a run failed.
+Ask your coding agent in plain language to turn your existing infrastructure code into deployment workflows, review changes, require approvals, add policies and find out why a run failed. [StackGuardian](https://www.stackguardian.io) runs and governs the deployments; this installer connects your agent to it.
 
 ```bash
 npx @stackguardian/mcp-wizard
