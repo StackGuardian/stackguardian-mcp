@@ -113,6 +113,18 @@ function serverUrl(config: Record<string, unknown>): string {
   return "";
 }
 
+/** True when a server entry carries a grant token (`Bearer sgat_…`) in any header map, whatever the agent's format. */
+function hasGrantHeader(config: unknown, depth = 0): boolean {
+  if (!config || typeof config !== "object" || depth > 3) return false;
+  return Object.entries(config as Record<string, unknown>).some(
+    ([key, value]) =>
+      (key.toLowerCase() === "authorization" &&
+        typeof value === "string" &&
+        /^Bearer\s+sgat_/i.test(value.trim())) ||
+      hasGrantHeader(value, depth + 1),
+  );
+}
+
 function shortenHome(path: string): string {
   const home = process.env.HOME || process.env.USERPROFILE;
   return home && path.startsWith(home) ? `~${path.slice(home.length)}` : path;
@@ -394,14 +406,20 @@ export async function resolveCredentials(
 
 /**
  * Without --auth, a key means apikey (one passed in, or one an earlier run
- * saved when `savedKeyCounts`); anything else is grant, the browser sign-in.
+ * saved when `savedKeyCounts`). Otherwise connect writes a headerless entry
+ * the agent signs in to itself (`oauth`); login, which exists to save a
+ * credential, asks for a grant.
  */
-function authMode(options: SgConnectOptions, savedKeyCounts: boolean): string {
+function authMode(
+  options: SgConnectOptions,
+  savedKeyCounts: boolean,
+  noKeyDefault: "oauth" | "grant",
+): string {
   if (options.auth) return options.auth.toLowerCase();
   const hasKey =
     Boolean(options.token ?? envVar("SG_API_KEY")) ||
     (savedKeyCounts && readCredentials()?.authType === "apikey");
-  return hasKey ? "apikey" : "grant";
+  return hasKey ? "apikey" : noKeyDefault;
 }
 
 function scopeOf(options: SgInstallOptions): InstallScope {
@@ -413,28 +431,26 @@ async function chooseAgents(
   options: SgInstallOptions,
   deps: SgCommandDeps,
   allowed: AgentType[],
+  authMode: SgInstallTarget["authMode"],
 ): Promise<AgentType[]> {
-  const excludedNames = PRESET_EXCLUDED_AGENTS.map(
-    (a) => agents[a].displayName,
-  ).join(", ");
   if (options.agent && options.agent.length > 0) {
     const requested = deps.resolveAgentFlags(options.agent);
     const dropped = requested.filter((a) => !allowed.includes(a));
-    if (dropped.length > 0) {
-      p.log.warn(
-        `Skipping ${dropped.map((a) => agents[a].displayName).join(", ")}: not supported by the StackGuardian preset (${excludedNames} cannot use an API-key header).`,
-      );
-    }
+    if (dropped.length > 0) warnSkipped(dropped, authMode, true);
     const kept = requested.filter((a) => allowed.includes(a));
     if (kept.length === 0) fail("No supported agents selected.");
     return kept;
   }
-  if (options.all) return allowed;
+  if (options.all) {
+    warnSkippedForOAuth(getAgentTypes(), allowed, authMode);
+    return allowed;
+  }
 
   const scope = scopeOf(options);
-  const detected = (
-    scope === "global" ? await detectGlobalAgents() : detectProjectAgents()
-  ).filter((a) => allowed.includes(a));
+  const found =
+    scope === "global" ? await detectGlobalAgents() : detectProjectAgents();
+  warnSkippedForOAuth(found, allowed, authMode);
+  const detected = found.filter((a) => allowed.includes(a));
 
   if (options.yes || !isInteractive()) {
     if (detected.length === 0) {
@@ -481,6 +497,58 @@ async function chooseAgents(
     // best effort
   }
   return picked;
+}
+
+/** Agents the preset can never write, whatever the mode: Claude Desktop is stdio-only, fx only sends `Bearer`. */
+function isPresetExcluded(agent: AgentType): boolean {
+  return PRESET_EXCLUDED_AGENTS.includes(agent);
+}
+
+function displayNames(list: AgentType[]): string {
+  return list.map((a) => agents[a].displayName).join(", ");
+}
+
+/**
+ * Tells the user why agents were left out. In OAuth mode an agent that cannot
+ * sign in itself still works with a grant or an API key, so say how.
+ */
+function warnSkipped(
+  dropped: AgentType[],
+  authMode: SgInstallTarget["authMode"],
+  requested: boolean,
+): void {
+  const excluded = dropped.filter(isPresetExcluded);
+  const needCredential = dropped.filter((a) => !isPresetExcluded(a));
+  if (excluded.length > 0) {
+    p.log.warn(
+      `Skipping ${displayNames(excluded)}: not supported by the StackGuardian preset (${displayNames([...PRESET_EXCLUDED_AGENTS])} cannot use an API-key header).`,
+    );
+  }
+  if (authMode !== "oauth" || needCredential.length === 0) return;
+  // A long list (e.g. --all) would bury the commands; name the agents once instead.
+  const flags =
+    needCredential.length > 3
+      ? "-a <agent>"
+      : needCredential.map((a) => `-a ${a}`).join(" ");
+  p.log.warn(
+    [
+      `${requested ? "Skipping" : "Not installing to"} ${displayNames(needCredential)}: ${needCredential.length === 1 ? "it can't" : "they can't"} sign in to StackGuardian on ${needCredential.length === 1 ? "its" : "their"} own. Install with a stored credential instead:`,
+      `  ${CLI_COMMAND} --auth grant ${flags}`,
+      `  ${CLI_COMMAND} --auth apikey --token <api-key> --org <org> --region eu|us ${flags}`,
+    ].join("\n"),
+  );
+}
+
+function warnSkippedForOAuth(
+  candidates: AgentType[],
+  allowed: AgentType[],
+  authMode: SgInstallTarget["authMode"],
+): void {
+  if (authMode !== "oauth") return;
+  const left = candidates.filter(
+    (a) => !allowed.includes(a) && !isPresetExcluded(a),
+  );
+  if (left.length > 0) warnSkipped(left, authMode, false);
 }
 
 function reportSkills(
@@ -565,63 +633,86 @@ async function trackStarted(
   });
 }
 
+/**
+ * OAuth mode: no credential is stored. Each agent signs in through the
+ * StackGuardian OAuth server on first use, and again (or silently, where the
+ * server issues refresh tokens) when its access ends.
+ */
+async function oauthTarget(
+  options: SgConnectOptions,
+): Promise<SgInstallTarget> {
+  p.log.info(
+    "OAuth sign-in: no credential is stored here. Each agent signs you in to StackGuardian in the browser the first time it connects.",
+  );
+  const interactive = isInteractive();
+  const orgFlag = options.org ?? envVar("SG_ORG");
+  const regionFlag = options.region ?? envVar("SG_REGION");
+  if (!interactive && (!orgFlag || !regionFlag)) {
+    fail(
+      "Pass --org <org> and --region eu|us when running without a terminal.",
+      `To store a credential instead: ${CLI_COMMAND} --token <api-key> --org <org> --region eu|us`,
+    );
+  }
+  const orgInput =
+    orgFlag ??
+    (await p.text({
+      message: "Organization name",
+      validate: (v) =>
+        isValidOrg(v) ? undefined : "Letters, digits, - and _ only",
+    }));
+  if (p.isCancel(orgInput)) {
+    p.cancel("Cancelled");
+    process.exit(0);
+  }
+  const org = orgInput as string;
+  if (!isValidOrg(org)) fail(`Invalid organization name: ${org}`);
+  const region = regionFlag ?? (await chooseRegion(options.qa));
+  const env = environmentForRegion(region);
+  if (!env) fail(`Unknown region "${region}".`);
+  if (options.apiBase && !isAllowedApiBase(options.apiBase)) {
+    fail(
+      `--api-base must be an https StackGuardian host, got ${options.apiBase}`,
+    );
+  }
+  noteUnusedGrant();
+  return {
+    authMode: "oauth",
+    apiBase: options.apiBase ?? env.apiBase,
+    org,
+    headers: [],
+    allowed: OAUTH_CAPABLE_AGENTS.filter((a) => !isPresetExcluded(a)),
+  };
+}
+
+/**
+ * A grant saved by an earlier run stays valid on the server. It is not revoked
+ * here: entries in other agents or projects may still carry it as a header.
+ */
+function noteUnusedGrant(): void {
+  const saved = readCredentials();
+  if (saved?.authType !== "grant" || isExpired(saved)) return;
+  p.log.info(
+    `The saved grant for ${chalk.cyan(saved.org)} is not used by this install. Once no agent needs it, run ${chalk.cyan(`${CLI_COMMAND} logout`)} to revoke it.`,
+  );
+}
+
 export async function runConnect(
   options: SgConnectOptions,
   deps: SgCommandDeps,
 ): Promise<void> {
   deps.showLogo();
   console.log();
-  const auth = authMode(options, true);
+  const auth = authMode(options, true, "oauth");
   if (auth !== "apikey" && auth !== "grant" && auth !== "oauth") {
     fail(`--auth must be apikey, grant or oauth, got ${options.auth}`);
   }
   await trackStarted("connect", auth, options);
-  warnProjectScope(options);
+  if (auth !== "oauth") warnProjectScope(options);
 
   let target: SgInstallTarget;
 
   if (auth === "oauth") {
-    p.log.info(
-      "OAuth mode (preview): no credential is stored; each agent signs in through the StackGuardian OAuth broker on first use.",
-    );
-    const orgInput =
-      options.org ??
-      envVar("SG_ORG") ??
-      (isInteractive()
-        ? await p.text({
-            message: "Organization name",
-            validate: (v) =>
-              isValidOrg(v) ? undefined : "Letters, digits, - and _ only",
-          })
-        : fail("Pass --org with --auth oauth."));
-    if (p.isCancel(orgInput)) {
-      p.cancel("Cancelled");
-      process.exit(0);
-    }
-    const org = orgInput as string;
-    if (!isValidOrg(org)) fail(`Invalid organization name: ${org}`);
-    const region =
-      options.region ??
-      envVar("SG_REGION") ??
-      (isInteractive()
-        ? await chooseRegion(options.qa)
-        : fail("Pass --region eu|us."));
-    const env = environmentForRegion(region);
-    if (!env) fail(`Unknown region "${region}".`);
-    if (options.apiBase && !isAllowedApiBase(options.apiBase)) {
-      fail(
-        `--api-base must be an https StackGuardian host, got ${options.apiBase}`,
-      );
-    }
-    target = {
-      authMode: "oauth",
-      apiBase: options.apiBase ?? env.apiBase,
-      org,
-      headers: [],
-      allowed: OAUTH_CAPABLE_AGENTS.filter(
-        (a) => !PRESET_EXCLUDED_AGENTS.includes(a),
-      ),
-    };
+    target = await oauthTarget(options);
   } else {
     target = installTargetFor(
       auth === "grant"
@@ -646,7 +737,7 @@ async function installServerAndSkills(
   options: SgConnectOptions,
   deps: SgCommandDeps,
 ): Promise<void> {
-  const targetAgents = await chooseAgents(options, deps, allowed);
+  const targetAgents = await chooseAgents(options, deps, allowed, authMode);
   const url = buildMcpUrl(apiBase, org);
   const outcome = await deps.main(url, {
     name: options.name ?? serverNameForOrg(org),
@@ -707,7 +798,7 @@ export async function runLogin(
   deps.showLogo();
   console.log();
   // login always signs in afresh, so a saved key does not choose the mode.
-  const auth = authMode(options, false);
+  const auth = authMode(options, false, "grant");
   if (auth === "oauth") {
     fail(
       "login is not needed with --auth oauth: each agent signs in on first use",
@@ -782,6 +873,12 @@ export async function runStatus(deps: SgCommandDeps): Promise<void> {
         `${grant ? "Grant token" : "Key"}: ${maskKey(secret)} (obtained ${saved.obtainedAt})`,
         ...(grant ? [`Validity: ${grantValidity(saved)}`] : []),
         `File: ${shortenHome(getCredentialsPath())}`,
+        ...(grant && isExpired(saved)
+          ? [
+              "",
+              `This grant has expired. Run ${CLI_COMMAND} to reconnect your agents with OAuth sign-in, or ${CLI_COMMAND} --auth grant for a new grant.`,
+            ]
+          : []),
       ].join("\n"),
       "Credentials",
     );
@@ -793,6 +890,7 @@ export async function runStatus(deps: SgCommandDeps): Promise<void> {
     (a) => !PRESET_EXCLUDED_AGENTS.includes(a),
   );
   const lines: string[] = [];
+  const staleGrantAgents: AgentType[] = [];
   for (const scope of ["global", "local"] as InstallScope[]) {
     const servers = await listInstalledServers({
       global: scope === "global",
@@ -806,13 +904,26 @@ export async function runStatus(deps: SgCommandDeps): Promise<void> {
       );
       const skillCount = skills.get(entry.agentType)?.length ?? 0;
       if (!match && skillCount === 0) continue;
+      const staleGrant =
+        match !== undefined &&
+        OAUTH_CAPABLE_AGENTS.includes(entry.agentType) &&
+        hasGrantHeader(match.config);
+      if (staleGrant) staleGrantAgents.push(entry.agentType);
       lines.push(
-        `${match ? chalk.green("✓") : chalk.yellow("–")} ${entry.displayName} (${scope === "global" ? "user" : "project"}): ${match ? `${match.serverName} → ${serverUrl(match.config)}` : "no server"}${skillCount > 0 ? chalk.dim(` · ${skillCount} skills`) : ""}`,
+        `${match ? chalk.green("✓") : chalk.yellow("–")} ${entry.displayName} (${scope === "global" ? "user" : "project"}): ${match ? `${match.serverName} → ${serverUrl(match.config)}` : "no server"}${skillCount > 0 ? chalk.dim(` · ${skillCount} skills`) : ""}${staleGrant ? chalk.yellow(" · fixed grant token") : ""}`,
       );
     }
   }
   if (lines.length > 0) {
     p.note(lines.join("\n"), "Installed");
+    if (staleGrantAgents.length > 0) {
+      const flags = [...new Set(staleGrantAgents)]
+        .map((a) => `-a ${a}`)
+        .join(" ");
+      p.log.warn(
+        `Entries marked "fixed grant token" stop working when the grant expires, and the agent's Reconnect can't renew them. Switch them to OAuth sign-in: ${CLI_COMMAND} ${flags}`,
+      );
+    }
   } else {
     p.log.info("The StackGuardian server is not installed in any agent yet.");
   }
@@ -951,7 +1062,7 @@ export function registerSgCommands(
     .option("--skip-skills", "Do not install the StackGuardian skills")
     .option(
       "--auth <apikey|grant|oauth>",
-      "Credential mode (default: apikey when a key is given, otherwise grant). grant signs in through the browser for a scoped grant token, apikey takes the key from --token, oauth is a preview for agents with built-in MCP OAuth",
+      "Credential mode (default: apikey when a key is given, otherwise oauth). oauth stores nothing and each agent signs in itself (agents with built-in MCP OAuth only), grant signs in through the browser for a scoped grant token written as a header, apikey takes the key from --token",
     );
 
   addAuthOptions(
