@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.4.0
+
+- Running the tool without a key now sets up **OAuth sign-in** for agents that support it (Claude Code, VS Code, Cursor, Codex, Gemini CLI, Windsurf): it writes the server without a credential, and the agent signs you in to StackGuardian in the browser the first time it connects. When that access ends, the agent's own reconnect (in Claude Code, `/mcp` → _Reconnect_) signs you in again. Before, the tool wrote a grant token into each agent as a fixed `Authorization` header. When the grant expired, the agent got "unauthorized", Claude Code's _Reconnect_ couldn't help, and the only way out was to remove the server and add it again. Pass `--org` and `--region` when there's no terminal.
+- Running the tool again without a key (for example after your grant expired) replaces the header in those agents' entries with a headerless entry. A saved grant is left valid; the tool tells you to run `logout` to revoke it once no agent uses it.
+- Agents that can't sign in themselves are no longer installed in the default mode. The tool names them and prints the `--auth grant` and `--auth apikey` commands that install to them. `-a` with only such agents fails with the same commands.
+- `status` flags entries that still carry a fixed grant token and an expired saved grant. For each entry it prints the command that switches it to OAuth sign-in, keeping its scope (`--project`), organization, region and entry name. With no saved credential and agents that sign in themselves, it says so instead of suggesting `login`.
+- The region prompt comes before the organization prompt, as in the grant flow.
+- `--auth grant` still writes a grant token as a header, and `login` without a key still signs in for a grant. API keys (`--token`, `SG_API_KEY` or a saved key) work as before.
+
 ## 1.3.1
 
 - Node.js older than 18 now gets a clear error as soon as the tool starts, with the version you are running and the commands to install the standalone executable, which does not need Node.js. Before, npm printed an easy-to-miss engine warning and the tool carried on: the browser sign-in then failed with `fetch is not defined`, after you had already approved access. This also stops `--token` installs on those versions, which happened to work but were never supported. Node.js 18 and 20 keep working.

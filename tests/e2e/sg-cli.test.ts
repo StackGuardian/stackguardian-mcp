@@ -214,7 +214,7 @@ test("status reports the masked credential and installed agents; remove and logo
   );
 
   const again = expectOk(runCli(["status"], project, home));
-  assert.match(again, /Not signed in/);
+  assert.match(again, /Not connected yet/);
 });
 
 test("remove --name drops one organization's entry and keeps the skills", () => {
@@ -358,28 +358,48 @@ test("--auth apikey without a key fails on connect and login, and opens nothing"
   }
 });
 
-test("without --auth and without a key, connect signs in through the broker", () => {
+test("without --auth and without a key, connect writes a headerless entry and stores nothing", () => {
+  const home = createTempDir();
+  const project = createTempDir();
+  const output = expectOk(
+    runCli(
+      [
+        "--org",
+        "demo-org",
+        "--region",
+        "eu",
+        "-y",
+        "-a",
+        "claude-code",
+        "--skip-skills",
+      ],
+      project,
+      home,
+    ),
+  );
+  assert.ok(!output.includes("/oauth/authorize/"), "nothing opens a browser");
+  assert.ok(!output.includes("(preview)"));
+  const claude = JSON.parse(
+    readFileSync(join(home, ".claude.json"), "utf-8"),
+  ) as { mcpServers: Record<string, { url: string; headers?: unknown }> };
+  assert.strictEqual(claude.mcpServers[NAME]?.url, URL);
+  assert.strictEqual(claude.mcpServers[NAME]?.headers, undefined);
+  assert.strictEqual(
+    existsSync(join(home, ".config", "add-sg-mcp", "credentials.json")),
+    false,
+  );
+});
+
+test("without --auth, a missing --org fails clearly when there is no terminal", () => {
   const home = createTempDir();
   const project = createTempDir();
   const result = runCli(
-    [
-      "--region",
-      "eu",
-      "--no-browser",
-      "--login-timeout",
-      "1",
-      "-y",
-      "-a",
-      "claude-code",
-    ],
+    ["--region", "eu", "-y", "-a", "claude-code"],
     project,
     home,
   );
-  const output = `${result.stdout}\n${result.stderr}`;
-  assert.match(output, /\/oauth\/authorize\/\?/);
-  assert.match(output, /code_challenge=/);
-  assert.ok(!output.includes("cli-connect"));
   assert.notStrictEqual(result.status, 0);
+  assert.match(`${result.stdout}\n${result.stderr}`, /--org/);
   assert.strictEqual(existsSync(join(home, ".claude.json")), false);
 });
 
@@ -709,7 +729,7 @@ test("--auth oauth writes a headerless entry for OAuth-capable agents only", () 
       home,
     ),
   );
-  assert.match(output, /OAuth mode/);
+  assert.match(output, /OAuth sign-in/);
   const claude = JSON.parse(
     readFileSync(join(home, ".claude.json"), "utf-8"),
   ) as {
@@ -732,6 +752,244 @@ test("--auth oauth writes a headerless entry for OAuth-capable agents only", () 
     existsSync(join(home, ".claude", "skills", "sg-create-workflow")),
     false,
   );
+});
+
+const OAUTH_ARGS = ["--org", "demo-org", "--region", "eu"];
+
+function vscodeMcpFile(home: string): string {
+  return process.platform === "darwin"
+    ? join(home, "Library", "Application Support", "Code", "User", "mcp.json")
+    : process.platform === "win32"
+      ? join(home, "AppData", "Roaming", "Code", "User", "mcp.json")
+      : join(home, ".config", "Code", "User", "mcp.json");
+}
+
+test("re-running without --auth replaces a static header with a headerless entry in every OAuth agent", () => {
+  const home = createTempDir();
+  const project = createTempDir();
+  expectOk(
+    runCli([...TOKEN_ARGS, "-y", "--all", "--skip-skills"], project, home),
+  );
+  const oauthFiles = [
+    join(home, ".claude.json"),
+    join(home, ".codex", "config.toml"),
+    join(home, ".cursor", "mcp.json"),
+    join(home, ".gemini", "settings.json"),
+    join(home, ".codeium", "windsurf", "mcp_config.json"),
+    vscodeMcpFile(home),
+  ];
+  for (const file of oauthFiles) {
+    assert.ok(readFileSync(file, "utf-8").includes(KEY), `${file} seeded`);
+  }
+  // Forget the saved key, as for an expired grant: the entries keep their header.
+  expectOk(runCli(["logout"], project, home));
+
+  const output = expectOk(
+    runCli([...OAUTH_ARGS, "-y", "--all", "--skip-skills"], project, home),
+  );
+  for (const file of oauthFiles) {
+    const text = readFileSync(file, "utf-8");
+    assert.ok(text.includes(URL), `${file} keeps the server`);
+    assert.ok(!text.includes(KEY), `${file} must lose the static key`);
+    assert.ok(!/Authorization/i.test(text), `${file} has no auth header`);
+  }
+  // Agents that cannot sign in themselves are left alone and named, with the fix.
+  assert.ok(
+    readFileSync(join(home, ".kiro", "settings", "mcp.json"), "utf-8").includes(
+      KEY,
+    ),
+  );
+  assert.match(output, /Kiro/);
+  assert.match(output, /--auth grant/);
+  assert.match(output, /--auth apikey/);
+});
+
+test("-a with only agents that cannot sign in themselves fails with the commands that work", () => {
+  const home = createTempDir();
+  const project = createTempDir();
+  const result = runCli([...OAUTH_ARGS, "-y", "-a", "kiro"], project, home);
+  const output = `${result.stdout}\n${result.stderr}`;
+  assert.notStrictEqual(result.status, 0);
+  assert.match(output, /Kiro/);
+  assert.match(output, /--auth grant -a kiro/);
+  assert.match(output, /--auth apikey/);
+  assert.strictEqual(
+    existsSync(join(home, ".kiro", "settings", "mcp.json")),
+    false,
+  );
+});
+
+test("-a mixing agents installs the OAuth ones and names the rest", () => {
+  const home = createTempDir();
+  const project = createTempDir();
+  const output = expectOk(
+    runCli(
+      [...OAUTH_ARGS, "-y", "-a", "claude-code", "-a", "kiro", "--skip-skills"],
+      project,
+      home,
+    ),
+  );
+  assert.ok(existsSync(join(home, ".claude.json")));
+  assert.match(output, /--auth grant -a kiro/);
+  assert.strictEqual(
+    existsSync(join(home, ".kiro", "settings", "mcp.json")),
+    false,
+  );
+});
+
+test("a saved grant is left alone by the default mode, with a hint to revoke it", () => {
+  const home = createTempDir();
+  const project = createTempDir();
+  writeGrant(home, "2099-01-01T00:00:00.000Z");
+  const output = expectOk(
+    runCli(
+      [...OAUTH_ARGS, "-y", "-a", "claude-code", "--skip-skills"],
+      project,
+      home,
+    ),
+  );
+  assert.match(output, /saved grant/i);
+  assert.match(output, /logout/);
+  assert.ok(!output.includes("sgat_"), "the grant token must never be printed");
+  const claude = JSON.parse(
+    readFileSync(join(home, ".claude.json"), "utf-8"),
+  ) as { mcpServers: Record<string, { headers?: unknown }> };
+  assert.strictEqual(claude.mcpServers[NAME]?.headers, undefined);
+  assert.ok(
+    existsSync(join(home, ".config", "add-sg-mcp", "credentials.json")),
+    "the saved grant is not deleted",
+  );
+});
+
+test("status flags an expired grant and entries that still carry a grant header", () => {
+  const home = createTempDir();
+  const project = createTempDir();
+  writeGrant(home, "2020-01-01T00:00:00.000Z");
+  mkdirSync(join(home, ".claude"), { recursive: true });
+  writeFileSync(
+    join(home, ".claude.json"),
+    JSON.stringify({
+      mcpServers: {
+        [NAME]: {
+          type: "http",
+          url: URL,
+          headers: { Authorization: `Bearer ${GRANT}` },
+        },
+      },
+    }),
+  );
+  const status = expectOk(runCli(["status"], project, home));
+  assert.match(status, /Validity: expired/);
+  assert.match(status, /fixed grant token/i);
+  assert.match(status, /-a claude-code/);
+  assert.ok(!status.includes("sgat_"), "the grant token must never be printed");
+  assert.match(status, /logout/);
+});
+
+function claudeEntry(url: string, headers?: Record<string, string>) {
+  return { type: "http", url, ...(headers ? { headers } : {}) };
+}
+
+test("status prints a fix command with the entry's scope, org, region and name", () => {
+  const home = createTempDir();
+  const project = createTempDir();
+  // A saved API key must not leak into the fix: the command says --auth oauth.
+  expectOk(
+    runCli([...TOKEN_ARGS, "-y", "-a", "kiro", "--skip-skills"], project, home),
+  );
+  mkdirSync(join(home, ".claude"), { recursive: true });
+  writeFileSync(
+    join(home, ".claude.json"),
+    JSON.stringify({
+      mcpServers: {
+        stackguardian: claudeEntry(URL, { Authorization: `Bearer ${GRANT}` }),
+      },
+    }),
+  );
+  writeFileSync(
+    join(project, ".mcp.json"),
+    JSON.stringify({
+      mcpServers: {
+        [NAME]: claudeEntry(URL, { Authorization: `Bearer ${GRANT}` }),
+      },
+    }),
+  );
+  mkdirSync(join(home, ".codex"), { recursive: true });
+  writeFileSync(
+    join(home, ".codex", "config.toml"),
+    `[mcp_servers.${NAME}]\nurl = "${URL}"\n\n[mcp_servers.${NAME}.http_headers]\nAuthorization = "Bearer ${GRANT}"\n`,
+  );
+  const status = expectOk(runCli(["status"], project, home));
+  assert.ok(!status.includes("sgat_"), "the grant token must never be printed");
+  const base = "--auth oauth";
+  const org = "--org demo-org --region eu";
+  // User-scope Claude Code keeps its legacy name, so the command must name it.
+  assert.ok(
+    status.includes(`${base} ${org} --name stackguardian -a claude-code`),
+    status,
+  );
+  assert.ok(status.includes(`${base} ${org} -a codex`), status);
+  assert.ok(
+    status.includes(`${base} --project ${org} -a claude-code`),
+    status,
+  );
+});
+
+test("status with no saved credential and headerless entries says the agents sign in themselves", () => {
+  const home = createTempDir();
+  const project = createTempDir();
+  mkdirSync(join(home, ".claude"), { recursive: true });
+  writeFileSync(
+    join(home, ".claude.json"),
+    JSON.stringify({ mcpServers: { [NAME]: claudeEntry(URL) } }),
+  );
+  const status = expectOk(runCli(["status"], project, home));
+  assert.match(status, /agents sign in to StackGuardian themselves/);
+  assert.ok(!status.includes("login"), "must not send OAuth users to login");
+});
+
+test("the default mode names an expired saved grant and how to delete it", () => {
+  const home = createTempDir();
+  const project = createTempDir();
+  writeGrant(home, "2020-01-01T00:00:00.000Z");
+  const output = expectOk(
+    runCli(
+      [...OAUTH_ARGS, "-y", "-a", "claude-code", "--skip-skills"],
+      project,
+      home,
+    ),
+  );
+  assert.match(output, /has expired/);
+  assert.match(output, /logout/);
+});
+
+test("project scope: the default mode writes a headerless .mcp.json", () => {
+  const home = createTempDir();
+  const project = createTempDir();
+  expectOk(
+    runCli(
+      [...OAUTH_ARGS, "--project", "-y", "-a", "claude-code", "--skip-skills"],
+      project,
+      home,
+    ),
+  );
+  const config = JSON.parse(
+    readFileSync(join(project, ".mcp.json"), "utf-8"),
+  ) as { mcpServers: Record<string, { url: string; headers?: unknown }> };
+  assert.strictEqual(config.mcpServers[NAME]?.url, URL);
+  assert.strictEqual(config.mcpServers[NAME]?.headers, undefined);
+});
+
+test("project scope with only agents that cannot sign in fails clearly, with --project in the commands", () => {
+  const home = createTempDir();
+  const project = createTempDir();
+  mkdirSync(join(project, ".kiro"), { recursive: true });
+  const result = runCli([...OAUTH_ARGS, "--project", "-y"], project, home);
+  const output = `${result.stdout}\n${result.stderr}`;
+  assert.notStrictEqual(result.status, 0);
+  assert.match(output, /None of the detected agents can sign in/);
+  assert.match(output, /--auth grant --project -a kiro/);
+  assert.ok(!output.includes("--all"), "must not suggest --all");
 });
 
 cleanup();

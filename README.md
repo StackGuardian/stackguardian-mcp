@@ -130,31 +130,37 @@ These are per-workflow settings: none is switched on just by connecting your age
 
 ## Choose how your agent signs in
 
-|                     | Grant token (default)                                         | API key                                                                         | OAuth (preview)                                                            |
-| ------------------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
-| Command             | `npx @stackguardian/mcp-wizard`                               | `npx @stackguardian/mcp-wizard --token <api-key> --org <org> --region <eu\|us>` | `npx @stackguardian/mcp-wizard --auth oauth --org <org> --region <eu\|us>` |
-| How you sign in     | In the browser                                                | No browser: you pass a key from _Profile → API keys_                            | In the agent, on first use                                                 |
-| What the agent gets | A token for one organization and the roles you approve        | Your user API key for the organization                                          | No stored credential; the agent signs you in on first use                  |
-| Access              | Only the roles you approved                                   | Everything your roles allow                                                     | Your access, through the agent's own sign-in                               |
-| Expiry and revoking | You choose the expiry; revoke from _Profile → Connected apps_ | No expiry; rotate it from _Profile → API keys_                                  | Handled through the agent's own sign-in                                    |
+|                     | OAuth sign-in (default)                                                     | Grant token                                                   | API key                                                                         |
+| ------------------- | --------------------------------------------------------------------------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| Command             | `npx @stackguardian/mcp-wizard`                                             | `npx @stackguardian/mcp-wizard --auth grant`                  | `npx @stackguardian/mcp-wizard --token <api-key> --org <org> --region <eu\|us>` |
+| How you sign in     | In the agent, in the browser, the first time it connects                    | In the browser, once, during the install                      | No browser: you pass a key from _Profile → API keys_                            |
+| What the agent gets | Nothing is stored by this tool; the agent keeps its own sign-in             | A token for one organization and the roles you approve        | Your user API key for the organization                                          |
+| Access              | Only the roles you approve when the agent signs in                          | Only the roles you approved                                   | Everything your roles allow                                                     |
+| Expiry and revoking | The agent signs you in again when access ends; revoke from _Connected apps_ | You choose the expiry; revoke from _Profile → Connected apps_ | No expiry; rotate it from _Profile → API keys_                                  |
+| Agents              | Claude Code, VS Code, Cursor, Codex, Gemini CLI, Windsurf                   | Every supported agent                                         | Every supported agent                                                           |
 
-Only the grant sign-in opens the dashboard. An API key is never fetched for you: pass it with `--token` (or `SG_API_KEY`). Without `--auth`, a key you pass, or one saved by an earlier `--token` run, selects the API key; otherwise you sign in for a grant.
+Without `--auth`, a key you pass, or one saved by an earlier `--token` run, selects the API key; otherwise each agent signs in itself. An API key is never fetched for you: pass it with `--token` (or `SG_API_KEY`). Agents that can't sign in themselves are skipped in the default mode, and the tool prints the `--auth grant` and `--auth apikey` commands that install to them.
 
 The tools that create, change, run or delete things act on your real StackGuardian organization, with the access of the credential you chose. Read what the agent is about to do before you approve a tool call.
 
+### OAuth sign-in
+
+`npx @stackguardian/mcp-wizard` (optionally `--org my-org --region eu`) writes the server URL without a credential for agents that implement MCP OAuth themselves (Claude Code, VS Code, Cursor, Codex, Gemini CLI, Windsurf). The first time the agent connects, it opens the StackGuardian consent page in your browser, where you approve the organization and roles.
+
+- Nothing is stored in `~/.config/add-sg-mcp`, so `status` shows no credential and says your agents sign in themselves; each agent keeps its own sign-in.
+- When access ends, the agent's own reconnect (in Claude Code, `/mcp` → _Reconnect_) signs you in again. There is nothing to reinstall.
+- Without a terminal, pass `--org` and `--region`.
+- If a grant was saved by an earlier run, it's left alone and stays valid. Run `npx @stackguardian/mcp-wizard logout` to revoke it once no agent uses it.
+
 ### Grant tokens
 
-`npx @stackguardian/mcp-wizard` (optionally `--region eu --org my-org`) asks the StackGuardian OAuth broker for a **grant token** instead of using your API key. The browser opens a consent page where you pick the organization, the roles the agent may use and how long the grant should last; the CLI receives an `sgat_` token on a loopback callback and writes it to each agent as an `Authorization: Bearer` header.
+`npx @stackguardian/mcp-wizard --auth grant` asks the StackGuardian OAuth broker for a **grant token** during the install. Use it for agents that can't sign in themselves. The browser opens a consent page where you pick the organization, the roles the agent may use and how long the grant should last; the CLI receives an `sgat_` token on a loopback callback and writes it to each agent as an `Authorization: Bearer` header.
 
-- The token is bound to **one organization and the roles you approved** — it is not your full user key, so an agent can be given less than you have.
-- `npx @stackguardian/mcp-wizard status` shows `expires <date>`, `no expiry` or `expired`. An expired grant is never reused; the next run asks for a new one.
+- The token is bound to **one organization and the roles you approved**. It is not your full user key, so an agent can be given less than you have.
+- The header is fixed: when the grant expires the agent gets "unauthorized", and its reconnect can't renew it. Run the tool again for a new grant.
+- `npx @stackguardian/mcp-wizard status` shows `expires <date>`, `no expiry` or `expired`, and flags entries that still carry a grant header, with the command that switches each one to OAuth sign-in (same scope, organization and entry name). An expired grant is never reused; the next `--auth grant` run asks for a new one.
 - `logout` revokes the saved grant and deletes the local copy. Revoke a grant any time from _Profile → Connected apps_ in the dashboard.
 - `npx @stackguardian/mcp-wizard login` requests a fresh grant, then asks which agents to install it to.
-- If an API key is saved from an earlier `--token` run, `npx @stackguardian/mcp-wizard` keeps using it. Pass `--auth grant` to switch to a grant.
-
-### OAuth (preview)
-
-`npx @stackguardian/mcp-wizard --auth oauth --org my-org --region eu` writes the server URL without a credential for agents that implement MCP OAuth themselves (Claude Code, VS Code, Cursor, Codex, Gemini CLI, Windsurf). The agent then signs you in on first use. This needs the StackGuardian OAuth broker to be enabled for your environment.
 
 ## Everyday tasks
 
@@ -190,7 +196,7 @@ SG_API_KEY=sgu_… SG_ORG=my-org SG_REGION=eu npx @stackguardian/mcp-wizard -y -
 **My agent gets "unauthorized" errors.** The credential in the agent's config no longer works:
 
 - API key rotated or deleted: run `npx @stackguardian/mcp-wizard --token <new-key> --org <org> --region <eu|us>` to write the new key to your agents.
-- Grant expired: `npx @stackguardian/mcp-wizard` asks for a new one.
+- Grant expired, or Claude Code's _Reconnect_ keeps failing with "OAuth fallback is disabled when headers.Authorization is set": the entry carries a fixed grant header. Run `npx @stackguardian/mcp-wizard -a <agent>` to switch it to OAuth sign-in, or `npx @stackguardian/mcp-wizard --auth grant` for a new grant.
 - Grant revoked: run `npx @stackguardian/mcp-wizard login` and pick your agents.
 
 **The skills don't appear.** Restart the agent. Mastra Code and MCPorter have no skills support, so they get the server only. `--skip-skills` skips them on purpose.
@@ -222,7 +228,7 @@ npx @stackguardian/mcp-wizard [options]
   --no-browser               Print the sign-in link instead of opening a browser
   --login-timeout <seconds>  How long to wait for the browser (default 300)
   --dashboard-url <url>      Another dashboard (other environments, local dev)
-  --auth <apikey|grant|oauth> Credential mode (default: apikey when a key is given, otherwise grant)
+  --auth <apikey|grant|oauth> Credential mode (default: apikey when a key is given, otherwise oauth)
 ```
 
 | Command                                                         | What it does                                                                                                                       |
@@ -273,7 +279,9 @@ The executables are not yet notarized by Apple or code-signed for Windows. The i
 
 ### How it works
 
-1. `npx @stackguardian/mcp-wizard` starts a one-time callback listener on `127.0.0.1` and opens the StackGuardian sign-in for your region in your browser.
+With the default OAuth sign-in, the CLI only writes the server URL into each agent's config (step 4, without `headers`) and installs the skills (step 5). The steps below are for `--auth grant`.
+
+1. `npx @stackguardian/mcp-wizard --auth grant` starts a one-time callback listener on `127.0.0.1` and opens the StackGuardian sign-in for your region in your browser.
 2. You sign in if needed and choose the organization, the roles the agent may use and how long the grant lasts.
 3. The browser returns a one-time code to the loopback callback, and the CLI exchanges it for a grant token. The token is stored in `~/.config/add-sg-mcp/credentials.json` (mode `0600`). With `--token`, steps 1 to 3 are skipped and the key you passed is stored instead.
 4. The CLI writes the server entry into each selected agent's own config file:
@@ -298,7 +306,8 @@ The executables are not yet notarized by Apple or code-signed for Windows. The i
 
 - On Windows there is no `0600` equivalent; the file relies on the ACL of your profile folder.
 - With an API key (`--token`) the credential is your **user API key for the selected organization**: it acts as you, with your roles, and it does not expire on its own. Rotate it from _Profile → API keys_ in the dashboard if a machine is lost.
-- With a grant (the default) the credential is a **grant token bound to one organization and the roles you approved**, and it can carry an expiry. `logout` revokes it; you can also revoke it from _Profile → Connected apps_. For an API key `logout` only deletes the local copy — it never invalidates the key.
+- With OAuth sign-in (the default) this tool stores no credential; each agent keeps its own sign-in.
+- With a grant (`--auth grant`) the credential is a **grant token bound to one organization and the roles you approved**, and it can carry an expiry. `logout` revokes it; you can also revoke it from _Profile → Connected apps_. For an API key `logout` only deletes the local copy — it never invalidates the key.
 - By default nothing is written into project directories. `--project` warns and adds the generated files to `.gitignore`.
 - The CLI accepts a callback only when its one-time `state` matches, and sends the code and the credential only to API hosts under `stackguardian.io` (or `localhost`, for local development).
 - `status` never prints the key or the grant token in full; the callback page strips the one-time code from the browser history, and the grant flow keeps its PKCE verifier off the front channel (only the one-time code travels through the browser).
