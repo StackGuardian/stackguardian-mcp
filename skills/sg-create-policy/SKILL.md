@@ -40,7 +40,9 @@ Ask what the user wants to enforce. Map it to a rule source:
    `tirith.json` (`kind: SG_POLICY_FRAMEWORK`). Ask whether the repo is
    private; if so, the credential is a connector or secret POINTER —
    offer the org's VCS connectors (the tool returns `availableVcsConnectors`
-   on a miss). Never put a raw token in `auth`.
+   on a miss). No suitable connector? Continue with the `sg-create-connector`
+   skill, then come back with its connector id. Never put a raw token in
+   `auth`.
 
 Rule `name` is a slug (letters, digits, `_`, `-`).
 
@@ -86,8 +88,18 @@ an optional description and tags. Before calling `create_policy`, check
 approvers, numberOfApprovalsRequired)`.
 
 Relay the response's `summary` sentences and `warnings` to the user in
-plain language. On an error with an `available*` list, present the options
-and re-call — never guess.
+plain language, then give the new policy's link as
+`[<policy name>](<url>)`: the `url` in the response (Kyro adds it). With
+none, `get_orchestrator_resource_by_id(parentId="/orgs/<org>",
+resourceId=<policyId>)` may give one; it can miss a policy for about two
+minutes after it is created, which does not mean the create failed. Never
+build a link yourself; no `url`, no link. Say where it applies (its
+scope) and that it takes effect from those workflows' next run. The policy
+holds its own scope, so it does not show in a workflow's own policy list,
+and that is expected.
+
+On an error with an `available*` list, present the options and re-call —
+never guess.
 
 ## Adjusting a policy later
 
